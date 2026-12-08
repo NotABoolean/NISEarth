@@ -6,7 +6,7 @@
 
 ## Reto
 
-NISEarth nace de la necesidad de presentar una solución para SPACE APPS CHALLENGE 2026. En lo que junto a un equipo de 4 intentamos resolver el reto conjunto de Dancing With the SARs, en la que utilizamos los datos de NISAR, un radar de apertura sintética para observar cambios en la superficie terrestre.
+NISEarth nace de la necesidad de presentar una solución para NASA SPACE APPS CHALLENGE 2026. En lo que junto a un equipo de 4 intentamos resolver el reto conjunto de Dancing With the SARs, en la que utilizamos los datos de NISAR, un radar de apertura sintética para observar cambios en la superficie terrestre.
 
 Para resolver el reto se decidió hacer una transformación de los datos de APIs libres y todos los recursos que se nos dieron para transformarlo en unos pocos casos de muestra con los que los expertos, políticos o científicos responsables puedan analizar casos de desastres naturales y poder analizar el impacto que han tenido estos.
 
