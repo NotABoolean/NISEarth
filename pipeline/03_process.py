@@ -23,112 +23,39 @@ Uso: python pipeline/03_process.py dana
 """
 import argparse
 import json
-from pathlib import Path
 
 import numpy as np
 import rasterio
-from PIL import Image
-from scipy.ndimage import binary_closing, binary_opening, uniform_filter
-from skimage.filters import threshold_otsu
-from skimage.morphology import disk, remove_small_objects
-
 from config import CASES, WEB_DATA, WORK
-
-
-# ---------------------------------------------------------------- utilidades
-MAX_W = 2000  # ancho máximo de las imágenes web
-
-
-def save_web(arr_rgba: np.ndarray, path: Path):
-    """Guarda en WebP con pérdida (el speckle del radar comprime muy mal en PNG)."""
-    im = Image.fromarray(arr_rgba.astype("uint8"), "RGBA")
-    if im.width > MAX_W:
-        im = im.resize((MAX_W, round(im.height * MAX_W / im.width)), Image.Resampling.BOX)
-    im.save(path.with_suffix(".webp"), "WEBP", quality=80, method=5)
-
-
-def lee_filter(db: np.ndarray, size: int = 5) -> np.ndarray:
-    """Filtro de Lee sobre potencia lineal (reduce el speckle conservando bordes)."""
-    lin = np.where(np.isfinite(db), 10 ** (db / 10), np.nan)
-    valid = np.isfinite(lin)
-    x = np.where(valid, lin, 0)
-    n = uniform_filter(valid.astype("float32"), size)
-    mean = uniform_filter(x, size) / np.maximum(n, 1e-6)
-    sq = uniform_filter(x * x, size) / np.maximum(n, 1e-6)
-    var = np.maximum(sq - mean**2, 0)
-    noise = np.nanmean(var / np.maximum(mean**2, 1e-12)) * mean**2  # varianza del speckle (multiplicativo)
-    k = var / np.maximum(var + noise, 1e-12)
-    out = mean + k * (x - mean)
-    out[~valid] = np.nan
-    with np.errstate(divide="ignore", invalid="ignore"):
-        return 10 * np.log10(np.maximum(out, 1e-6)).astype("float32") * np.where(valid, 1, np.nan)
-
-
-def gray_png(db, path, lo, hi):
-    g = np.clip((db - lo) / (hi - lo), 0, 1)
-    a = np.where(np.isfinite(db), 255, 0).astype("uint8")
-    g8 = (np.nan_to_num(g) * 255).astype("uint8")
-    save_web(np.dstack([g8, g8, g8, a]), path)
-
-
-def rgb_png(hh, hv, path, lims):
-    """Falso color clásico SAR: R=HH, G=HV, B=HH−HV (ratio)."""
-    ratio = hh - hv
-    chans = [np.clip((c - lo) / (hi - lo), 0, 1) for c, (lo, hi) in zip((hh, hv, ratio), lims)]
-    a = np.where(np.isfinite(hh), 255, 0).astype("uint8")
-    rgb = [(np.nan_to_num(c) * 255).astype("uint8") for c in chans]
-    save_web(np.dstack([*rgb, a]), path)
-
-
-def diverging_png(delta, path, span=6.0):
-    """Azul = la señal baja; rojo = la señal sube. Transparente donde no hay cambio relevante."""
-    t = np.clip(np.nan_to_num(delta) / span, -1, 1)
-    r = np.where(t > 0, 255, 255 * (1 + t))
-    g = 255 * (1 - np.abs(t)) * 0.85 + 40 * (t > 0)
-    b = np.where(t < 0, 255, 255 * (1 - t))
-    alpha = np.clip(np.abs(t) * 1.6, 0, 1) * 235
-    alpha[~np.isfinite(delta)] = 0
-    save_web(np.dstack([r, g, b, alpha]), path)
+from nisearth.core.geo import pixel_area_km2
+from nisearth.core.sar import (
+    clean_binary_mask,
+    detect_debris_mask,
+    detect_fire_mask,
+    detect_flood_mask,
+    detect_landslide_mask,
+    detect_lava_mask,
+    lee_filter,
+    mean_db,
+)
+from nisearth.core.sar import (
+    contrast_stretch as stretch,
+)
+from nisearth.io.render import diverging_webp as diverging_png
+from nisearth.io.render import gray_webp as gray_png
+from nisearth.io.render import mask_png as _render_mask_png
+from nisearth.io.render import rgb_webp as rgb_png
+from nisearth.schemas import build_index_item, write_json_atomic
 
 
 def mask_png(mask, path, color):
-    rgba = np.zeros((*mask.shape, 4), "uint8")
-    rgba[mask] = (*color, 210)
-    im = Image.fromarray(rgba, "RGBA")
-    if im.width > MAX_W:
-        im = im.resize((MAX_W, round(im.height * MAX_W / im.width)), Image.Resampling.NEAREST)
-    im.save(path, optimize=True)
-
-
-def stretch(vals):
-    """Rango de color centrado en la mediana: los tonos medios quedan en gris medio."""
-    lo, med = np.percentile(vals, [2, 50])
-    return (float(lo), float(2 * med - lo))
-
-
-def smooth(x, k):
-    """Media móvil k×k ignorando NaN."""
-    v = np.isfinite(x)
-    return uniform_filter(np.nan_to_num(x), k) / np.maximum(uniform_filter(v.astype("float32"), k), 1e-6)
-
-
-def pixel_area_km2(bbox, shape):
-    lon0, lat0, lon1, lat1 = bbox
-    h, w = shape
-    lat = np.deg2rad((lat0 + lat1) / 2)
-    dx = (lon1 - lon0) / w * 111.320 * np.cos(lat)
-    dy = (lat1 - lat0) / h * 110.574
-    return dx * dy
-
-
-def mean_db(db, mask):
-    v = db[mask & np.isfinite(db)]
-    return float(10 * np.log10(np.mean(10 ** (v / 10)))) if v.size else None
+    _render_mask_png(mask, path, color)
 
 
 def _rivers(cid, case):
     """Ríos de OpenStreetMap (waterway=river) en el bbox, con copia en data/work/<caso>/rivers.geojson."""
-    import urllib.parse, urllib.request
+    import urllib.parse
+    import urllib.request
     cache = WORK / cid / "rivers.geojson"
     if cache.exists():
         return json.loads(cache.read_text())
@@ -147,8 +74,8 @@ def _rivers(cid, case):
 
 def river_mask(cid, case, shape, buffer_m):
     from rasterio.features import rasterize
-    from shapely.geometry import LineString
     from rasterio.transform import from_bounds
+    from shapely.geometry import LineString
     x0, y0, x1, y1 = case["bbox"]
     h, w = shape
     tr = from_bounds(x0, y0, x1, y1, w, h)
@@ -199,59 +126,42 @@ def main():
     hh_b, hv_b = stack[before]
     hh_a, hv_a = stack[after]
     d_hh, d_hv = hh_a - hh_b, hv_a - hv_b
-    valid = np.isfinite(hh_a) & np.isfinite(hh_b)
 
     # ---- detección de cambio
     plain_flood = case["kind"] == "flood" and not case.get("change")
     if plain_flood:
-        sample = hh_a[valid]
-        thr = float(threshold_otsu(sample[(sample > -35) & (sample < 5)]))
-        if case.get("water_db") is not None:  # umbral fijado a mano en el valle del histograma (Otsu sesgado por la clase grande)
-            thr = float(case["water_db"])
-        water_after = valid & (hh_a < thr)
-        water_before = valid & (hh_b < thr)
-        mask = water_after & (d_hh < -3)
+        mask, water_before, water_after, thr = detect_flood_mask(hh_b, hh_a, water_db=case.get("water_db"))
         delta, color = d_hh, (40, 150, 255)
         extra = {"otsu_threshold_db": round(thr, 2),
                  "permanent_water_km2": None}
     elif case.get("change") == "debris":
-        # riada relámpago en valle encajado: el agua ya se fue; queda el cauce arrasado (sedimento, bloques, márgenes
-        # comidas). Se busca un cambio fuerte de HH o de HV (> umbral, media 3x3) SOLO en el fondo del valle
-        # (a menos de buffer_m de los ríos de OpenStreetMap): en las laderas la sombra y el layover meten ruido.
         db = case["debris"]
-        s_hh_d, s_hv_d = smooth(d_hh, 3), smooth(d_hv, 3)
         near = river_mask(cid, case, d_hh.shape, db["buffer_m"])
-        mask = valid & near & ((np.abs(s_hh_d) > db["min_db"]) | (np.abs(s_hv_d) > db["min_db"]))
+        mask = detect_debris_mask(d_hh, d_hv, near, min_db=db["min_db"])
         delta, color = d_hh, (196, 140, 90)
         extra = {"rule": f"|dHH| o |dHV| > {db['min_db']} dB (media 3x3) a menos de {db['buffer_m']} m de los ríos (OSM)",
                  "river_km": round(river_len_km(cid), 1)}
     elif case.get("change") == "lava":
-        # colada nueva: la roca rugosa recién emplazada devuelve más señal en HH Y en HV a la vez (> 2,5 dB).
-        # Solo cerca del cráter: lejos, lo que se aclara son neveros que se funden y laderas que se secan.
         lv = case["lava"]
-        s_hh_d, s_hv_d = smooth(d_hh, 5), smooth(d_hv, 5)
         h_, w_ = d_hh.shape
         x0, y0, x1, y1 = case["bbox"]
         lon = x0 + (np.arange(w_) + 0.5) * (x1 - x0) / w_
         lat = y1 - (np.arange(h_) + 0.5) * (y1 - y0) / h_
         LX, LY = np.meshgrid((lon - lv["crater"][0]) * 111.32 * np.cos(np.radians(lv["crater"][1])), (lat - lv["crater"][1]) * 110.57)
         near = np.hypot(LX, LY) <= lv["radius_km"]
-        mask = valid & near & (s_hh_d > lv["min_db"]) & (s_hv_d > lv["min_db"])
+        mask = detect_lava_mask(d_hh, d_hv, near, min_db=lv["min_db"])
         delta, color = d_hh, (255, 196, 40)
         extra = {"rule": f"dHH>{lv['min_db']} & dHV>{lv['min_db']} dB (media 5x5), a menos de {lv['radius_km']} km del cráter"}
     elif case["kind"] == "landslide":
-        s_hv_d = smooth(d_hv, 9)
-        mask = valid & (s_hv_d < -1.3) & (d_hv < -1.5)
+        mask = detect_landslide_mask(d_hv)
         delta, color = d_hv, (163, 230, 53)
         extra = {"rule": "dHV<-1.5 & media9x9(dHV)<-1.3"}
     else:
-        s_hv_d, s_hh_d = smooth(d_hv, 15), smooth(d_hh, 15)
-        mask = valid & (s_hv_d < -0.6) & (s_hh_d > -1.2)
+        mask = detect_fire_mask(d_hh, d_hv)
         delta, color = d_hv, (255, 90, 30)
         extra = {"rule": "dHV<-0.6 & dHH>-1.2 (media 15x15)"}
-    mask = binary_opening(mask, disk(1))
-    mask = binary_closing(mask, disk(2))
-    mask = remove_small_objects(mask, max_size=30 if case.get("change") in ("lava", "debris") else 40 if case["kind"] == "flood" else 60 if case["kind"] == "landslide" else 500)
+    min_sz = 30 if case.get("change") in ("lava", "debris") else 40 if case["kind"] == "flood" else 60 if case["kind"] == "landslide" else 500
+    mask = clean_binary_mask(mask, min_size=min_sz)
 
     px_km2 = pixel_area_km2(case["bbox"], mask.shape)
     area_km2 = float(mask.sum() * px_km2)
@@ -364,15 +274,14 @@ def main():
             print(f"[s1] {len(s1_frames)} fechas; en la máscara ΔVV {manifest['s1']['delta_in_mask']['vv']} dB, ΔVH {manifest['s1']['delta_in_mask']['vh']} dB")
         manifest["nisar_delta_in_mask"] = {"hh": round(float(np.nanmean(d_hh[mask])), 2), "hv": round(float(np.nanmean(d_hv[mask])), 2)}
 
-    mpath.write_text(json.dumps(manifest, indent=1, ensure_ascii=False))
+    write_json_atomic(mpath, manifest, indent=1)
 
-    # índice de casos para el globo
-    ipath = WEB_DATA / "index.json"
-    index = json.loads(ipath.read_text()) if ipath.exists() else []
-    index = [i for i in index if i["id"] != cid] + [
-        {"id": cid, "title": case["title"], "kind": case["kind"], "center": manifest["center"], "event": case["event"],
-         "region": case.get("region", "es")}]
-    ipath.write_text(json.dumps(index, indent=1, ensure_ascii=False))
+    # índice de casos para el globo (solo publicados)
+    if case.get("published", True):
+        ipath = WEB_DATA / "index.json"
+        index = json.loads(ipath.read_text(encoding="utf-8")) if ipath.exists() else []
+        index = [i for i in index if i["id"] != cid] + [build_index_item(cid, case, manifest)]
+        write_json_atomic(ipath, index, indent=1)
     print(f"[ok] {len(frames)} fechas exportadas -> {out}")
 
 

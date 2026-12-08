@@ -43,9 +43,18 @@ button { font: inherit; color: inherit; }
 ::selection { background: color-mix(in srgb, var(--signal) 35%, transparent); color: var(--text); }
 :focus { outline: none; }
 :focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; border-radius: 6px; }
-* { caret-color: var(--signal); scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
-::-webkit-scrollbar { width: 8px; }
-::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 8px; border: 2px solid transparent; background-clip: padding-box; }
+* { caret-color: var(--signal); }
+@supports not selector(::-webkit-scrollbar) {
+  * { scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+}
+::-webkit-scrollbar { width: 7px; height: 7px; }
+::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+::-webkit-scrollbar-track { background: transparent; margin-block: 6px; }
+#cases::-webkit-scrollbar-track,
+#panel::-webkit-scrollbar-track,
+.hz-card::-webkit-scrollbar-track { margin-block: 18px; }
+::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 99px; border: 2px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background: rgba(220, 226, 238, 0.3); border: 2px solid transparent; background-clip: padding-box; }
 .i { flex: none; display: block; }
 
 .view, #map.maplibregl-map { position: fixed; inset: 0; transition: opacity 0.6s ease; }
@@ -90,6 +99,40 @@ body.in-detail #brand { opacity: 0; transform: translateY(-8px); }
 /* ---------- lista de casos ---------- */
 #cases { position: fixed; left: 32px; bottom: 32px; width: 320px; z-index: 5; max-height: calc(100vh - 330px); overflow-y: auto; overflow-x: hidden; padding-bottom: 0; }
 #cases::after { content: ''; display: block; height: 16px; }
+.cases-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.cases-head .label { margin-bottom: 0; }
+.case-count { font-size: 11px; color: var(--muted); }
+.case-search { position: relative; display: flex; align-items: center; margin-bottom: 8px; }
+.case-search-ic { position: absolute; left: 10px; color: var(--muted); pointer-events: none; transition: color 0.2s var(--ease); }
+.case-search:focus-within .case-search-ic { color: var(--signal); }
+#case-search {
+  width: 100%; height: 34px; padding: 0 30px 0 32px;
+  border-radius: 10px; border: 1px solid var(--line); background: var(--raise);
+  color: var(--text); font: 400 13px/1 var(--sans); text-overflow: ellipsis;
+  transition: background 0.2s var(--ease), border-color 0.2s var(--ease), box-shadow 0.2s var(--ease);
+}
+#case-search::placeholder { color: var(--muted); opacity: 0.85; }
+#case-search:hover { border-color: var(--line-2); }
+#case-search:focus {
+  outline: none;
+  background: rgba(242, 239, 232, 0.07);
+  border-color: color-mix(in srgb, var(--signal) 55%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--signal) 14%, transparent);
+}
+#case-search::-webkit-search-cancel-button,
+#case-search::-webkit-search-decoration { -webkit-appearance: none; appearance: none; display: none; }
+.case-search-clear {
+  position: absolute; right: 4px; width: 24px; height: 24px; padding: 0;
+  border: 0; border-radius: 6px; background: transparent; color: var(--muted);
+  display: grid; place-items: center; cursor: pointer;
+  transition: background 0.2s var(--ease), color 0.2s var(--ease);
+}
+.case-search-clear:hover { color: var(--text); background: var(--raise-2); }
+#case-list .case-empty {
+  padding: 14px 10px; margin-top: 4px; text-align: center;
+  font-size: 12.5px; color: var(--muted);
+  border: 1px dashed var(--line); border-radius: var(--r-md);
+}
 #case-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
 #case-list li { min-width: 0; }
 #case-list .grp { margin: 10px 0 4px; padding: 0 10px; font: 500 10.5px/1.4 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
@@ -349,6 +392,8 @@ body.in-detail #lang { right: 436px; }
   body.in-detail #cases { display: none; }
   #panel { top: auto; left: 0; right: 0; bottom: 0; width: auto; height: 52vh; border-radius: 24px 24px 0 0; padding: 0 18px 20px; border-bottom: 0; }
   #panel, #cases { background: var(--surface-solid); transition: height 0.45s var(--ease); overscroll-behavior: contain; }
+  #cases::-webkit-scrollbar-track, #panel::-webkit-scrollbar-track { margin-block: 18px 8px; }
+  #case-search { height: 38px; font-size: 16px; }
   #panel.dragging, #cases.dragging { transition: none; }
   .sheet-grip {
     display: flex; flex: none; align-items: center; justify-content: center;
@@ -394,7 +439,7 @@ body.in-detail #lang { right: 436px; }
 .btn[aria-busy="true"] { cursor: progress; opacity: 0.75; }
 #hazards { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 20px; background: rgba(3, 5, 10, 0.72); backdrop-filter: blur(6px); overscroll-behavior: contain; }
 /* dvh: en móvil 100vh incluye la barra del navegador y cortaría la parte de abajo */
-.hz-card { background: var(--surface-solid); border: 1px solid var(--line-2); border-radius: var(--r-lg); width: min(980px, 100%); max-height: calc(100vh - 40px); max-height: calc(100dvh - 40px); overflow-y: auto; overscroll-behavior: contain; padding: 0 22px 20px; scrollbar-width: thin; }
+.hz-card { background: var(--surface-solid); border: 1px solid var(--line-2); border-radius: var(--r-lg); width: min(980px, 100%); max-height: calc(100vh - 40px); max-height: calc(100dvh - 40px); overflow-y: auto; overscroll-behavior: contain; padding: 0 22px 20px; }
 /* cabecera fija al hacer scroll: el botón de cerrar siempre a mano (sin padding superior en la tarjeta: sticky lo respeta) */
 .hz-head { position: sticky; top: 0; z-index: 2; display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; padding: 20px 0 10px; background: var(--surface-solid); }
 .hz-head h2 { margin: 6px 0 0; font-size: 22px; }

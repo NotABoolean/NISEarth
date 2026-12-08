@@ -14,10 +14,10 @@ import zipfile
 
 import numpy as np
 import rasterio
-from hyp3_sdk import HyP3
-from rasterio.warp import Resampling, reproject
-
 from config import CASES, RAW, WORK, load_env
+from hyp3_sdk import HyP3
+from nisearth.core.geo import common_grid
+from rasterio.warp import Resampling, reproject
 
 PROJECT = "spaceapps-sar-2026"
 
@@ -80,9 +80,7 @@ def submit():
 
 
 def grid(bbox):
-    from importlib import import_module
-    ex = import_module("02_extract")
-    return ex.common_grid(bbox)
+    return common_grid(bbox, res_deg=0.0002)
 
 
 def clip_to_grid(tif, bbox):
@@ -137,13 +135,16 @@ def fetch():
             dst.set_band_description(1, "VV_dB")
             dst.set_band_description(2, "VH_dB")
         print(f"[ok] {case} {out.name}  cobertura {100 * np.isfinite(data[0]).mean():.0f}%")
-        (dl / vv).unlink(); (dl / vh).unlink(); zips[0].unlink()  # liberar espacio
+        (dl / vv).unlink()
+        (dl / vh).unlink()
+        zips[0].unlink()  # liberar espacio
 
 
 def opera():
     """Extrae directamente los recortes RTC de Sentinel-1 (gamma0) a la rejilla común sin esperar a HyP3."""
-    import requests
     from urllib.parse import quote
+
+    import requests
 
     case = sys.argv[2] if len(sys.argv) > 2 else "rasuwa"
     cfg = CASES[case]

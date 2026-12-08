@@ -1,4 +1,3 @@
-import './style.css'
 import { GlobeView } from './globe'
 import { DetailView } from './detail'
 import { Panel, runExport } from './panel'
@@ -7,6 +6,7 @@ import { lang, setLang, onLang, t, locale } from './i18n'
 import { ICON } from './icons'
 import { getHazards } from './hazards'
 import { Sheet } from './sheet'
+import { filterCases } from './search'
 import type { CaseIndexItem, Manifest, Watch, WatchFire } from './types'
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
@@ -17,8 +17,45 @@ const getManifest = async (id: string) => {
   return manifests.get(id)!
 }
 
+let appReady = false
+let readyTimer: number | undefined
+const markAppReady = () => {
+  if (appReady) return
+  appReady = true
+  if (readyTimer !== undefined) window.clearTimeout(readyTimer)
+  document.body.classList.add('app-ready')
+}
+
 async function main() {
-  const cases: CaseIndexItem[] = (await (await fetch('/data/index.json')).json()).sort(
+  readyTimer = window.setTimeout(markAppReady, 1200)
+
+  const searchInput = $<HTMLInputElement>('case-search')
+  const searchClear = $<HTMLButtonElement>('case-search-clear')
+
+  const applyStatic = () => {
+    document.querySelectorAll<HTMLElement>('[data-i18n]').forEach((el) => {
+      el.innerHTML = t(el.dataset.i18n as Parameters<typeof t>[0]) as string
+    })
+    document.querySelectorAll<HTMLButtonElement>('#lang button').forEach((b) => b.classList.toggle('on', b.dataset.lang === lang))
+    document.title = lang === 'en' ? 'NISEarth · what the radar saw' : 'NISEarth · lo que vio el radar'
+    $('slider-handle').setAttribute('aria-label', t('sliderAria'))
+    document.querySelectorAll('.sheet-grip').forEach((g) => g.setAttribute('aria-label', t('sheetGrip')))
+    searchInput.placeholder = t('searchPlaceholder')
+    searchInput.setAttribute('aria-label', t('searchAria'))
+    searchClear.setAttribute('aria-label', t('searchClear'))
+    searchClear.setAttribute('title', t('searchClear'))
+  }
+  document.documentElement.lang = lang
+  applyStatic()
+  $('lang').onclick = (e) => {
+    const b = (e.target as HTMLElement).closest('button')
+    if (b?.dataset.lang && b.dataset.lang !== lang) setLang(b.dataset.lang as 'es' | 'en')
+  }
+  onLang(applyStatic)
+
+  const indexRes = await fetch('/data/index.json')
+  if (!indexRes.ok) throw new Error(`HTTP ${indexRes.status} loading /data/index.json`)
+  const cases: CaseIndexItem[] = (await indexRes.json()).sort(
     (a: CaseIndexItem, b: CaseIndexItem) => (CONTENT[a.id]?.order ?? 9) - (CONTENT[b.id]?.order ?? 9),
   )
 
@@ -34,7 +71,10 @@ async function main() {
     detail.setBottomInset(h, settled)
   }
   panelSheet.reset()
-  new Sheet($('cases'), $('cases').querySelector<HTMLElement>('.sheet-grip')!, () => [100, Math.round(vh() * 0.46), Math.round(vh() * 0.82)])
+  const casesSheet = new Sheet($('cases'), $('cases').querySelector<HTMLElement>('.sheet-grip')!, () => [100, Math.round(vh() * 0.46), Math.round(vh() * 0.82)])
+  searchInput.addEventListener('focus', () => {
+    if (casesSheet.active && $('cases').getBoundingClientRect().height < 160) casesSheet.snapTo(1)
+  })
   let current: string | null = null
   // cada navegación (abrir caso / volver) incrementa nav; una apertura que ve otro valor tras un await se abandona
   let nav = 0
@@ -76,7 +116,7 @@ async function main() {
     markActive()
   }
 
-  const globe = new GlobeView($('globe'), cases, openCase)
+  const globe = new GlobeView($('globe'), cases, openCase, markAppReady)
 
   // ---------- Vigilancia España: incendios activos + próxima pasada NISAR (pipeline/05_external.py watch) ----------
   let watch: Watch | null = null
@@ -131,7 +171,31 @@ async function main() {
 
   // lista lateral de incidentes
   const list = $('case-list')
+  const countEl = $('case-count')
+  let filteredCases: CaseIndexItem[] = cases
+  const caseExtraText = (c: CaseIndexItem) => {
+    const ct = CONTENT[c.id]
+    const meta = KIND_META[c.kind]
+    return [ct?.place, ct?.short, ct?.region, ct?.kindLabel, ct?.dateLabel, meta.label].filter(Boolean).join(' ')
+  }
   const renderList = () => {
+    const rawQuery = searchInput.value
+    const hasQuery = rawQuery.trim().length > 0
+    filteredCases = filterCases(cases, rawQuery, caseExtraText)
+    searchClear.classList.toggle('hidden', !hasQuery)
+    countEl.classList.toggle('hidden', !hasQuery)
+    if (hasQuery) countEl.textContent = `${filteredCases.length} / ${cases.length}`
+    globe.setCases(filteredCases)
+
+    if (!filteredCases.length) {
+      list.innerHTML = ''
+      const empty = document.createElement('li')
+      empty.className = 'case-empty'
+      empty.textContent = t('searchEmpty')(rawQuery.trim())
+      list.appendChild(empty)
+      return
+    }
+
     // dos grupos: cambios de la superficie (antes/después) y movimiento del terreno (interferometría)
     const surface = (c: CaseIndexItem) => c.kind === 'fire' || c.kind === 'flood' || c.id === 'rasuwa'
     const row = (c: CaseIndexItem) => {
@@ -139,14 +203,35 @@ async function main() {
       const ct = CONTENT[c.id]
       return `<li><button data-id="${c.id}" style="--c:${meta.color}" title="${ct?.place ?? c.title}"><span class="ic">${meta.icon}</span><span class="txt"><b>${ct?.short ?? c.title}<span class="rg">${ct?.region ?? ''}</span></b><i>${ct?.kindLabel ?? meta.label} · ${ct?.dateLabel ?? ''}</i></span></button></li>`
     }
-    const es = cases.filter((c) => c.region !== 'world')
+    const es = filteredCases.filter((c) => c.region !== 'world')
     const groups = [
       { label: t('groupSurface'), items: es.filter((c) => surface(c)) },
       { label: t('groupGround'), items: es.filter((c) => !surface(c)) },
-      { label: t('groupWorld'), items: cases.filter((c) => c.region === 'world') },
+      { label: t('groupWorld'), items: filteredCases.filter((c) => c.region === 'world') },
     ].filter((g) => g.items.length)
     list.innerHTML = groups.map((g) => `<li class="grp">${g.label}</li>${g.items.map(row).join('')}`).join('')
     markActive()
+  }
+  searchInput.addEventListener('input', renderList)
+  searchInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (searchInput.value) {
+        e.preventDefault()
+        e.stopPropagation()
+        searchInput.value = ''
+        renderList()
+      } else {
+        searchInput.blur()
+      }
+    } else if (e.key === 'Enter' && filteredCases.length) {
+      e.preventDefault()
+      openCase(filteredCases[0].id)
+    }
+  })
+  searchClear.onclick = () => {
+    searchInput.value = ''
+    renderList()
+    searchInput.focus()
   }
   // pasar por una fila resalta su marcador en el globo
   list.addEventListener('pointerover', (e) => globe.highlight((e.target as HTMLElement).closest<HTMLButtonElement>('button[data-id]')?.dataset.id ?? null))
@@ -158,21 +243,7 @@ async function main() {
   const markActive = () => list.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.id === current))
 
   // ---------- idioma ----------
-  const applyStatic = () => {
-    document.querySelectorAll<HTMLElement>('[data-i18n]').forEach((el) => {
-      el.innerHTML = t(el.dataset.i18n as Parameters<typeof t>[0]) as string
-    })
-    document.querySelectorAll<HTMLButtonElement>('#lang button').forEach((b) => b.classList.toggle('on', b.dataset.lang === lang))
-    document.title = lang === 'en' ? 'NISEarth · what the radar saw' : 'NISEarth · lo que vio el radar'
-    $('slider-handle').setAttribute('aria-label', t('sliderAria'))
-    document.querySelectorAll('.sheet-grip').forEach((g) => g.setAttribute('aria-label', t('sheetGrip')))
-  }
-  $('lang').onclick = (e) => {
-    const b = (e.target as HTMLElement).closest('button')
-    if (b?.dataset.lang && b.dataset.lang !== lang) setLang(b.dataset.lang as 'es' | 'en')
-  }
   onLang(() => {
-    applyStatic()
     renderList()
     renderWatch()
     globe.refresh()
@@ -180,8 +251,6 @@ async function main() {
     detail.render()
     if (step >= 0) renderStep()
   })
-  document.documentElement.lang = lang
-  applyStatic()
   renderList()
 
   $('back-btn').onclick = goHome
@@ -257,4 +326,7 @@ async function main() {
   onLang(() => !hz.classList.contains('hidden') && renderHazards())
 }
 
-main()
+main().catch((err) => {
+  console.error('[NISEarth] Error al iniciar la aplicación:', err)
+  markAppReady()
+})

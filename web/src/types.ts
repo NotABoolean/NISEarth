@@ -1,5 +1,12 @@
 export type Kind = 'flood' | 'fire' | 'earthquake' | 'landslide' | 'volcano' | 'subsidence'
 
+export type Technique = 'backscatter' | 'insar'
+
+export interface LocalizedText {
+  es: string
+  en: string
+}
+
 export interface CaseIndexItem {
   id: string
   title: string
@@ -8,6 +15,12 @@ export interface CaseIndexItem {
   event: string
   /** es = caso español; world = NISAR en el mundo (eventos difundidos por NASA/JPL) */
   region?: 'es' | 'world'
+  country_code?: string
+  country?: LocalizedText
+  admin_area?: string
+  keywords?: string[]
+  technique?: Technique
+  sensors?: string[]
 }
 
 /** Imagen oficial de NASA/JPL del mismo evento, para comparar con nuestro procesado (pipeline/09_world.py) */

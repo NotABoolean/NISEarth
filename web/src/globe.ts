@@ -8,9 +8,11 @@ export class GlobeView {
   private globe: GlobeInstance
   private el: HTMLElement
   private pts: object[] = []
+  private caseIds = ''
 
-  constructor(el: HTMLElement, cases: CaseIndexItem[], onSelect: (id: string) => void) {
+  constructor(el: HTMLElement, cases: CaseIndexItem[], onSelect: (id: string) => void, onReady?: () => void) {
     this.el = el
+    this.caseIds = cases.map((c) => c.id).join(',')
     const pts = cases.map((c) => ({ ...c, lat: c.center[1], lng: c.center[0] }))
     this.pts = pts
 
@@ -60,7 +62,10 @@ export class GlobeView {
     ctrl.autoRotateSpeed = 0.18
     ctrl.enableDamping = true
     this.globe.pointOfView(HOME, 0)
-    this.globe.onGlobeReady(() => this.globe.pointOfView(HOME, 0))
+    this.globe.onGlobeReady(() => {
+      this.globe.pointOfView(HOME, 0)
+      requestAnimationFrame(() => onReady?.())
+    })
 
     const resize = () => this.globe.width(el.clientWidth).height(el.clientHeight)
     window.addEventListener('resize', resize)
@@ -105,6 +110,15 @@ export class GlobeView {
   /** Regenera los marcadores (cambio de idioma) */
   refresh() {
     this.globe.htmlElementsData(this.pts.map((p) => ({ ...p })))
+  }
+
+  /** Actualiza los marcadores y anillos visibles en el globo al filtrar incidentes */
+  setCases(cases: CaseIndexItem[]) {
+    const nextIds = cases.map((c) => c.id).join(',')
+    if (nextIds === this.caseIds) return
+    this.caseIds = nextIds
+    this.pts = cases.map((c) => ({ ...c, lat: c.center[1], lng: c.center[0] }))
+    this.globe.ringsData(this.pts).htmlElementsData(this.pts)
   }
 
   home() {

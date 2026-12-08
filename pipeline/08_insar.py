@@ -17,14 +17,29 @@ Uso:
 import argparse
 import json
 import re
-from datetime import date
-from pathlib import Path
+from datetime import UTC, date
 
 import asf_search as asf
 import earthaccess
 import h5py
 import numpy as np
 import rasterio
+from config import CASES, WEB_DATA, WORK, earthdata_login
+from nisearth.core.geo import km_grid as _core_km_grid
+from nisearth.core.insar import WAVELENGTH_M, correct_interferogram
+from nisearth.core.insar import disc_median as disc_mean
+from nisearth.core.sar import contrast_stretch, lee_filter
+from nisearth.io.parallel import map_parallel
+from nisearth.io.render import (
+    colorize_coh,
+    colorize_disp,
+    colorize_fringes,
+    diverging_webp,
+    gray_webp,
+    rgb_webp,
+    save_webp,
+)
+from nisearth.schemas import build_index_item, write_json_atomic
 from PIL import Image
 from pyproj import Transformer
 from rasterio.transform import from_bounds
@@ -32,10 +47,6 @@ from rasterio.warp import Resampling, reproject
 from scipy.ndimage import binary_dilation, gaussian_filter, uniform_filter
 from shapely.geometry import box
 
-from config import CASES, WEB_DATA, WORK, earthdata_login
-
-WAVELENGTH_M = 299_792_458 / 1.2575e9  # NISAR L-SAR, frecuencia A (~23,8 cm)
-PHASE_TO_CM = WAVELENGTH_M / (4 * np.pi) * 100  # rad -> cm en la línea de visión
 GRP = "/science/LSAR/GUNW/grids/frequencyA/unwrappedInterferogram"
 DEM_URL = "https://copernicus-dem-30m.s3.amazonaws.com/{name}/{name}.tif"
 MAX_W = 1600
@@ -46,8 +57,7 @@ def parse_id(fid: str):
     """NISAR_L2_PR_GUNW_<ciclo>_<pasada>_<A|D>_<frame>_..._<ref inicio>_<ref fin>_<sec inicio>_<sec fin>_..."""
     m = re.search(r"GUNW_\d+_(\d+)_([AD])_(\d+)_.*?_(\d{8})T\d+_\d{8}T\d+_(\d{8})T\d+", fid)
     trk, d, frame, a, b = m.groups()
-    iso = lambda s: f"{s[:4]}-{s[4:6]}-{s[6:]}"
-    return int(trk), d, int(frame), iso(a), iso(b)
+    return int(trk), d, int(frame), f"{a[:4]}-{a[4:6]}-{a[6:]}", f"{b[:4]}-{b[4:6]}-{b[6:]}"
 
 
 def find_gunw(case):
@@ -146,7 +156,7 @@ def tag(p):
     return f"{p['track']}_{p['ref'].replace('-', '')}_{p['sec'].replace('-', '')}"
 
 
-def cmd_extract(cid, track=None):
+def cmd_extract(cid, track=None, workers=4):
     case = CASES[cid]
     if track:  # segunda geometría (otra pasada) para contrastar: se guarda aparte
         case = {**case, "insar": {**case["insar"], "mode": "chain", "track": track}}
@@ -157,11 +167,12 @@ def cmd_extract(cid, track=None):
     (out / (f"gunw_pairs_{track}.json" if track else "gunw_pairs.json")).write_text(json.dumps([{k: v for k, v in p.items()} for p in pairs], indent=1))
     earthdata_login()
     tr, w, h = grid(case)
-    for p in pairs:
+
+    def _extract_pair(p):
         f = out / f"gunw_{tag(p)}.tif"
         if f.exists():
             print(f"[skip] {f.name}")
-            continue
+            return
         mosaic = None
         for part in p["parts"]:
             print(f"[read] {tag(p)} frame {part['frame']}", flush=True)
@@ -173,12 +184,14 @@ def cmd_extract(cid, track=None):
             else:  # frames contiguos: rellenar huecos (la fase de cada frame puede tener otro offset; se corrige luego)
                 mosaic = np.where(np.isfinite(mosaic[0]), mosaic, data)
         if mosaic is None:
-            print("   sin cobertura")
-            continue
+            print(f"   {tag(p)}: sin cobertura")
+            return
         with rasterio.open(f, "w", driver="GTiff", width=w, height=h, count=4, dtype="float32", crs="EPSG:4326",
                            transform=tr, nodata=np.nan, compress="deflate") as ds:
             ds.write(mosaic)
         print(f"   ok {f.name}  válido {100 * np.isfinite(mosaic[0]).mean():.0f}%  coh media {np.nanmean(mosaic[1]):.2f}")
+
+    map_parallel(_extract_pair, pairs, max_workers=workers)
 
 
 # ------------------------------------------------------------------ procesado
@@ -203,98 +216,15 @@ def dem_on_grid(case, cache):
 
 
 def km_grid(case):
-    tr, w, h = grid(case)
-    lon = tr.c + (np.arange(w) + 0.5) * tr.a
-    lat = tr.f + (np.arange(h) + 0.5) * tr.e
-    lat0 = (case["bbox"][1] + case["bbox"][3]) / 2
-    X, Y = np.meshgrid((lon - lon.mean()) * 111.32 * np.cos(np.radians(lat0)), (lat - lat.mean()) * 110.57)
-    return X, Y, lon, lat
+    return _core_km_grid(case["bbox"], case["insar"]["res"])
 
 
 def correct(unw, coh, cc, iono, dem, X, Y, excl, detrend="ramp"):
-    """Fase -> cm en la línea de visión, sin ionosfera, rampa orbital ni atmósfera proporcional a la altura.
-    Signo: positivo = el suelo se acerca al satélite (sube), negativo = se aleja (se hunde)."""
-    # la pantalla ionosférica del producto (split-spectrum) es ruidosa a escala de decenas de km: en estas escenas
-    # pequeñas de latitud media empeora el resultado (Lorca: ruido acumulado 4,7 cm con ella, 2,4 cm sin ella),
-    # así que solo se aplica si se pasa explícitamente; la rampa ajustada absorbe la ionosfera suave
-    ph = unw - (np.nan_to_num(iono, nan=0.0) if iono is not None else 0.0)
-    good = np.isfinite(ph) & (coh >= 0.3) & (cc > 0)
-    # cada componente conexa puede tener un salto de 2π: quedarse con la mayor (las demás, fuera)
-    if good.any():
-        ids, n = np.unique(cc[good], return_counts=True)
-        good &= cc == ids[np.argmax(n)]
-    d = np.where(good, -ph * PHASE_TO_CM, np.nan)
-    fit = good & ~excl & np.isfinite(dem)
-    if detrend == "offset":
-        # terremoto grande: la deformación ocupa casi toda la escena; una rampa o un término de relieve
-        # se comerían la señal real. Solo se fija el cero con la mediana del campo lejano (fuera de la zona excluida)
-        ref = fit if fit.sum() > 200 else good
-        if ref.any():
-            d = d - np.nanmedian(d[ref])
-    elif fit.sum() > 200:
-        if detrend == "x_dem":  # escena alargada E-O: rampa solo en X (en Y la falla costera ocupa todo)
-            A = np.column_stack([np.ones(fit.sum()), X[fit], dem[fit] / 1000])
-            coef, *_ = np.linalg.lstsq(A, d[fit], rcond=None)
-            model = coef[0] + coef[1] * X + coef[2] * np.nan_to_num(dem) / 1000
-        else:
-            A = np.column_stack([np.ones(fit.sum()), X[fit], Y[fit], dem[fit] / 1000])
-            coef, *_ = np.linalg.lstsq(A, d[fit], rcond=None)
-            model = coef[0] + coef[1] * X + coef[2] * Y + coef[3] * np.nan_to_num(dem) / 1000
-        d = d - model
-    elif fit.sum() > 20:
-        d = d - np.nanmedian(d[fit])
-    elif good.any():
-        d = d - np.nanmedian(d[good])
-    return d.astype("float32"), good
-
-
-def colorize_disp(d, vmax):
-    """Rojo = se aleja del satélite (hundimiento), azul = se acerca (levantamiento)."""
-    t = np.clip(np.nan_to_num(d) / vmax, -1, 1)
-    r = np.where(t < 0, 255, 255 * (1 - t))
-    g = 255 * (1 - np.abs(t)) * 0.9
-    b = np.where(t > 0, 255, 255 * (1 + t))
-    r = np.where(t < 0, 255 - 40 * np.abs(t), r)
-    a = (0.25 + 0.75 * np.clip(np.abs(t) * 1.4, 0, 1)) * 235
-    a[~np.isfinite(d)] = 0
-    return np.dstack([r, g, b, a])
-
-
-def colorize_fringes(d, cycle):
-    """Franjas: el desplazamiento reenvuelto en ciclos de `cycle` cm, con una paleta cíclica."""
-    ph = np.mod(np.nan_to_num(d) / cycle, 1.0)
-    h6 = ph * 6
-    i = np.floor(h6).astype(int) % 6
-    f = h6 - np.floor(h6)
-    q, tt = 1 - f, f
-    lut = [(1, tt, 0), (q, 1, 0), (0, 1, tt), (0, q, 1), (tt, 0, 1), (1, 0, q)]
-    rgb = np.zeros((*d.shape, 3))
-    for k, (r, g, b) in enumerate(lut):
-        m = i == k
-        for c, v in enumerate((r, g, b)):
-            rgb[..., c][m] = (v if np.isscalar(v) else v[m])
-    rgb = 40 + rgb * 200
-    a = np.where(np.isfinite(d), 215, 0)
-    return np.dstack([rgb, a])
-
-
-def colorize_coh(c):
-    t = np.clip(np.nan_to_num(c), 0, 1)
-    r, g, b = 30 + 225 * t, 20 + 200 * t ** 1.4, 70 + 60 * t - 40 * t ** 2
-    a = np.where(np.isfinite(c), 225, 0)
-    return np.dstack([r, g, b, a])
+    return correct_interferogram(unw, coh, cc, iono, dem, X, Y, excl, detrend=detrend)
 
 
 def save_web(rgba, path):
-    im = Image.fromarray(np.clip(rgba, 0, 255).astype("uint8"), "RGBA")
-    if im.width > MAX_W:
-        im = im.resize((MAX_W, round(im.height * MAX_W / im.width)), Image.Resampling.BILINEAR)
-    im.save(path, "WEBP", quality=82, method=5)
-
-
-def disc_mean(a, X, Y, x, y, r_km):
-    m = ((X - x) ** 2 + (Y - y) ** 2 <= r_km ** 2) & np.isfinite(a)
-    return float(np.nanmedian(a[m])) if m.sum() > 3 else float("nan")
+    save_webp(rgba, path, max_w=MAX_W, quality=82, resample=Image.Resampling.BILINEAR)
 
 
 def cmd_process(cid):
@@ -311,9 +241,14 @@ def cmd_process(cid):
     tr, w, h = grid(case)
     X, Y, lon, lat = km_grid(case)
     dem = dem_on_grid(case, work / "dem.npz")
-    lon0 = lon.mean(); lat0 = lat.mean()
-    kx = lambda lo: (lo - lon0) * 111.32 * np.cos(np.radians((case["bbox"][1] + case["bbox"][3]) / 2))
-    ky = lambda la: (la - lat0) * 110.57
+    lon0 = lon.mean()
+    lat0 = lat.mean()
+
+    def kx(lo):
+        return (lo - lon0) * 111.32 * np.cos(np.radians((case["bbox"][1] + case["bbox"][3]) / 2))
+
+    def ky(la):
+        return (la - lat0) * 110.57
 
     # 1) corregir cada par (primera pasada sin zona excluida si no hay epicentro conocido)
     hot = ins.get("hotspot")
@@ -351,7 +286,7 @@ def cmd_process(cid):
         cum = np.zeros_like(X, "float32")
         valid = np.zeros_like(X, int)
         stack = []
-        for p, d, good, coh in done:
+        for _p, d, _good, _coh in done:
             cum = cum + np.nan_to_num(d)
             valid += np.isfinite(d)
             stack.append(cum.copy())
@@ -364,25 +299,29 @@ def cmd_process(cid):
             hx, hy = kx(hot[0]), ky(hot[1])
             excl = (X - hx) ** 2 + (Y - hy) ** 2 <= ins["exclude_km"] ** 2
             done = run(excl)
-            cum = np.zeros_like(X, "float32"); valid = np.zeros_like(X, int); stack = []
-            for p, d, good, coh in done:
-                cum = cum + np.nan_to_num(d); valid += np.isfinite(d); stack.append(cum.copy())
+            cum = np.zeros_like(X, "float32")
+            valid = np.zeros_like(X, int)
+            stack = []
+            for _p, d, _good, _coh in done:
+                cum = cum + np.nan_to_num(d)
+                valid += np.isfinite(d)
+                stack.append(cum.copy())
             final = np.where(valid >= need, cum, np.nan)
         # saltos de desenrollado: valores imposibles para el fenómeno (> 12 cm o 3 escalas) quedan fuera
         jump = np.isfinite(final) & (np.abs(final) > max(12.0, 3 * ins["vmax_cm"]))
         final = np.where(jump, np.nan, final)
         frames_d = [np.where((valid >= need) & ~jump, s, np.nan) for s in stack]
     else:
-        frames_d = [d for p, d, good, coh in done]
+        frames_d = [d for _p, d, _good, _coh in done]
         # mapa principal: la pasada "main_track" si se indica (los pares van en orden cronológico), si no la última
         mi = next((i for i, (p, *_) in enumerate(done) if p["track"] == ins.get("main_track")), len(done) - 1)
         final = frames_d[mi].copy()
-        for i, ((p, *_), d) in enumerate(zip(done, frames_d)):
+        for i, ((p, *_), d) in enumerate(zip(done, frames_d, strict=True)):
             if i != mi and p["dir"] == done[mi][0]["dir"]:
                 ov = np.isfinite(final) & np.isfinite(d)
                 off = float(np.nanmedian(final[ov] - d[ov])) if ov.sum() > 50 else 0.0
                 final = np.where(np.isfinite(final), final, d + off)
-    cohs = [coh for p, d, good, coh in done]
+    cohs = [coh for _p, _d, _good, coh in done]
 
     # 3) imágenes
     out = WEB_DATA / cid
@@ -404,10 +343,10 @@ def cmd_process(cid):
     elif (work / "rail.geojson").exists():
         lines = [LineString(f["geometry"]["coordinates"]) for f in json.loads((work / "rail.geojson").read_text())["features"]
                  if f["properties"].get("highspeed") == "yes"]
-        region = rasterize([l.buffer(0.0006) for l in lines], out_shape=(h, w), transform=tr).astype(bool) if lines else None
+        region = rasterize([line.buffer(0.0006) for line in lines], out_shape=(h, w), transform=tr).astype(bool) if lines else None
     if region is not None:
         ring = binary_dilation(region, iterations=int(round(1.0 / 111.0 / ins["res"]))) & ~region  # anillo de ~1 km
-    for (p, *_), d, c in zip(done, frames_d, cohs):
+    for (p, *_), d, c in zip(done, frames_d, cohs, strict=True):
         t = tag(p)
         save_web(colorize_disp(d, vmax), out / f"d_{t}.webp")
         save_web(colorize_fringes(d, cyc), out / f"f_{t}.webp")
@@ -438,15 +377,15 @@ def cmd_process(cid):
         # de un mismo sentido, o lo confirmado a la vez en geometría ascendente y descendente; lo demás es atmósfera
         moving = np.zeros_like(moving)
         for dr in {p["dir"] for p, *_ in done}:
-            ds_ = [uniform_filter(np.nan_to_num(d), 3) for (p, *_), d in zip(done, frames_d) if p["dir"] == dr]
-            v_ = [np.isfinite(d) for (p, *_), d in zip(done, frames_d) if p["dir"] == dr]
+            ds_ = [uniform_filter(np.nan_to_num(d), 3) for (p, *_), d in zip(done, frames_d, strict=True) if p["dir"] == dr]
+            v_ = [np.isfinite(d) for (p, *_), d in zip(done, frames_d, strict=True) if p["dir"] == dr]
             if len(ds_) < 2:
                 continue
             st, vt = np.stack(ds_), np.stack(v_)
             both = vt.sum(0) >= 2
             moving |= ((np.all(np.where(vt, st > thr, True), 0) | np.all(np.where(vt, st < -thr, True), 0)) & both)
-        asc_m = [np.isfinite(d) & (np.abs(uniform_filter(np.nan_to_num(d), 3)) > thr) for (p, *_), d in zip(done, frames_d) if p["dir"] == "A"]
-        desc_m = [np.isfinite(d) & (np.abs(uniform_filter(np.nan_to_num(d), 3)) > thr) for (p, *_), d in zip(done, frames_d) if p["dir"] == "D"]
+        asc_m = [np.isfinite(d) & (np.abs(uniform_filter(np.nan_to_num(d), 3)) > thr) for (p, *_), d in zip(done, frames_d, strict=True) if p["dir"] == "A"]
+        desc_m = [np.isfinite(d) & (np.abs(uniform_filter(np.nan_to_num(d), 3)) > thr) for (p, *_), d in zip(done, frames_d, strict=True) if p["dir"] == "D"]
         if asc_m and desc_m:
             moving |= (np.any(asc_m, axis=0) & np.any(desc_m, axis=0))
     moving &= binary_dilation(moving, iterations=1)
@@ -459,7 +398,6 @@ def cmd_process(cid):
     last = max(date.fromisoformat(p["sec"]) for p, *_ in done)
     days = (last - first).days
     hot_val = series_d[-1] if region is not None else disc_mean(final, X, Y, hx, hy, r_disc)
-    peak = float(np.nanpercentile(final, 0.5)) if np.nanmedian(final) <= hot_val else float(np.nanpercentile(final, 99.5))
     metrics = []
     rate = float("nan")
     if ins["mode"] == "chain":
@@ -478,7 +416,7 @@ def cmd_process(cid):
         metrics += [{"id": "insar_epi", "label": "Mayor desplazamiento cerca del epicentro (cualquier pasada)", "value": round(max(vals, key=abs) if vals else float('nan'), 1), "unit": "cm"}]
         if ins.get("peak"):  # terremoto grande: el máximo robusto (percentil 0,5 / 99,5) de cualquier pasada en toda la escena
             peaks = []
-            for (p, *_), d in zip(done, frames_d):
+            for (p, *_), d in zip(done, frames_d, strict=True):
                 lo_, hi_ = np.nanpercentile(d, [0.5, 99.5])
                 peaks.append((lo_ if abs(lo_) > abs(hi_) else hi_, p))
             pk, pp = max(peaks, key=lambda x: abs(x[0]))
@@ -520,16 +458,16 @@ def cmd_process(cid):
         for k in ("overlays", "s1", "stats", "daily", "refLabel", "risk"):
             if k in old and old[k]:
                 manifest[k] = old[k]
-    man_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=1))
+    write_json_atomic(man_path, manifest, indent=1)
     print(f"[ok] {cid}: {len(done)} pares, {days} días, punto {hot}, valor {hot_val:.2f} cm, ruido {noise:.2f} cm, "
           f"zona en movimiento {moving.sum() * px_ha:.0f} ha, serie {series_d}")
 
-    # índice de casos de la web
-    idx_path = WEB_DATA / "index.json"
-    idx = json.loads(idx_path.read_text())
-    idx = [c for c in idx if c["id"] != cid] + [{"id": cid, "title": case["title"], "kind": case["kind"],
-                                                  "center": manifest["center"], "event": case["event"], "region": case.get("region", "es")}]
-    idx_path.write_text(json.dumps(idx, ensure_ascii=False, indent=1))
+    # índice de casos de la web (solo casos publicados)
+    if case.get("published", True):
+        idx_path = WEB_DATA / "index.json"
+        idx = json.loads(idx_path.read_text(encoding="utf-8")) if idx_path.exists() else []
+        idx = [c for c in idx if c["id"] != cid] + [build_index_item(cid, case, manifest)]
+        write_json_atomic(idx_path, idx, indent=1)
 
 
 # ------------------------------------------------------------------ contexto
@@ -538,7 +476,8 @@ UA = {"User-Agent": "nasa-space-apps-sar-pipeline"}
 
 
 def overpass(q):
-    import urllib.parse, urllib.request
+    import urllib.parse
+    import urllib.request
     req = urllib.request.Request(OVERPASS, data=urllib.parse.urlencode({"data": q}).encode(), headers=UA)
     return json.loads(urllib.request.urlopen(req, timeout=180).read())
 
@@ -546,7 +485,7 @@ def overpass(q):
 def emsc_events(case):
     """Terremotos del catálogo EMSC o USGS dentro del bbox (±40 días alrededor del evento)."""
     import urllib.request
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
     x0, y0, x1, y1 = case["bbox"]
     ev = date.fromisoformat(case["event"])
     if case.get("seismic_source") == "usgs":
@@ -558,7 +497,7 @@ def emsc_events(case):
         for f in d["features"]:
             p = f["properties"]
             c = f["geometry"]["coordinates"]
-            t_iso = datetime.fromtimestamp(p["time"] / 1000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+            t_iso = datetime.fromtimestamp(p["time"] / 1000, tz=UTC).strftime("%Y-%m-%dT%H:%M:%S")
             feats.append({"type": "Feature", "geometry": {"type": "Point", "coordinates": [round(float(c[0]), 4), round(float(c[1]), 4)]},
                           "properties": {"mag": p["mag"], "magtype": p.get("magType"), "time": t_iso, "depth": c[2], "place": p.get("place")}})
         feats.sort(key=lambda f: f["properties"]["mag"])
@@ -650,65 +589,30 @@ def cmd_context(cid):
     s1_dir = WORK / cid / "s1"
     if s1_dir.exists() and case["insar"].get("s1_pair"):
         man["s1"] = s1_frames(cid, case, out)
-    s1_dir = WORK / cid / "s1"
-    if s1_dir.exists() and case["insar"].get("s1_pair"):
-        man["s1"] = s1_frames(cid, case, out)
     man["metrics"] = metrics
-    man_path.write_text(json.dumps(man, ensure_ascii=False, indent=1))
+    write_json_atomic(man_path, man, indent=1)
 
 
 def s1_frames(cid, case, out):
     """Sentinel-1 RTC (banda C) alrededor del evento: imágenes VV/VH/RGB y cambio del par antes/después."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("p3", Path(__file__).with_name("03_process.py"))
-    P = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(P)
     files = sorted((WORK / cid / "s1").glob("*_s1p*.tif"))
     S = {}
     for f in files:
         d = f.stem.split("_")[0]
         with rasterio.open(f) as ds:
-            S[f"{d[:4]}-{d[4:6]}-{d[6:]}"] = (P.lee_filter(ds.read(1)), P.lee_filter(ds.read(2)), int(f.stem.split("_s1p")[1]))
-    vv_lim = P.stretch(np.concatenate([v[0][np.isfinite(v[0])] for v in S.values()]))
-    vh_lim = P.stretch(np.concatenate([v[1][np.isfinite(v[1])] for v in S.values()]))
+            S[f"{d[:4]}-{d[4:6]}-{d[6:]}"] = (lee_filter(ds.read(1)), lee_filter(ds.read(2)), int(f.stem.split("_s1p")[1]))
+    vv_lim = contrast_stretch(np.concatenate([v[0][np.isfinite(v[0])] for v in S.values()]))
+    vh_lim = contrast_stretch(np.concatenate([v[1][np.isfinite(v[1])] for v in S.values()]))
     frames = []
     for d in sorted(S):
         vv, vh, trk = S[d]
         t = f"{d.replace('-', '')}_p{trk}"
-        P.gray_png(vv, out / f"s1vv_{t}.png", *vv_lim)
-        P.gray_png(vh, out / f"s1vh_{t}.png", *vh_lim)
-        P.rgb_png(vv, vh, out / f"s1rgb_{t}.png", (vv_lim, vh_lim, (2.0, 12.0)))
+        gray_webp(vv, out / f"s1vv_{t}.png", *vv_lim)
+        gray_webp(vh, out / f"s1vh_{t}.png", *vh_lim)
+        rgb_webp(vv, vh, out / f"s1rgb_{t}.png", (vv_lim, vh_lim, (2.0, 12.0)))
         frames.append({"date": d, "track": trk, "hh": f"s1vv_{t}.webp", "hv": f"s1vh_{t}.webp", "rgb": f"s1rgb_{t}.webp"})
     b, a = case["insar"]["s1_pair"]
-    P.diverging_png(S[a][0] - S[b][0], out / "s1_change.png", span=4.0)
-    print(f"[s1] {len(frames)} fechas Sentinel-1, cambio {b} -> {a}")
-    return {"pair": {"before": b, "after": a}, "frames": frames, "change": "s1_change.webp", "delta_in_mask": {"vv": 0, "vh": 0}}
-
-
-def s1_frames(cid, case, out):
-    """Sentinel-1 RTC (banda C) alrededor del evento: imágenes VV/VH/RGB y cambio del par antes/después."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("p3", Path(__file__).with_name("03_process.py"))
-    P = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(P)
-    files = sorted((WORK / cid / "s1").glob("*_s1p*.tif"))
-    S = {}
-    for f in files:
-        d = f.stem.split("_")[0]
-        with rasterio.open(f) as ds:
-            S[f"{d[:4]}-{d[4:6]}-{d[6:]}"] = (P.lee_filter(ds.read(1)), P.lee_filter(ds.read(2)), int(f.stem.split("_s1p")[1]))
-    vv_lim = P.stretch(np.concatenate([v[0][np.isfinite(v[0])] for v in S.values()]))
-    vh_lim = P.stretch(np.concatenate([v[1][np.isfinite(v[1])] for v in S.values()]))
-    frames = []
-    for d in sorted(S):
-        vv, vh, trk = S[d]
-        t = f"{d.replace('-', '')}_p{trk}"
-        P.gray_png(vv, out / f"s1vv_{t}.png", *vv_lim)
-        P.gray_png(vh, out / f"s1vh_{t}.png", *vh_lim)
-        P.rgb_png(vv, vh, out / f"s1rgb_{t}.png", (vv_lim, vh_lim, (2.0, 12.0)))
-        frames.append({"date": d, "track": trk, "hh": f"s1vv_{t}.webp", "hv": f"s1vh_{t}.webp", "rgb": f"s1rgb_{t}.webp"})
-    b, a = case["insar"]["s1_pair"]
-    P.diverging_png(S[a][0] - S[b][0], out / "s1_change.png", span=4.0)
+    diverging_webp(S[a][0] - S[b][0], out / "s1_change.png", span=4.0)
     print(f"[s1] {len(frames)} fechas Sentinel-1, cambio {b} -> {a}")
     return {"pair": {"before": b, "after": a}, "frames": frames, "change": "s1_change.webp", "delta_in_mask": {"vv": 0, "vh": 0}}
 
@@ -718,9 +622,10 @@ def main():
     ap.add_argument("cmd", choices=["extract", "process", "context", "all"])
     ap.add_argument("case", choices=[k for k, v in CASES.items() if "insar" in v])
     ap.add_argument("--track", type=int, help="extract: otra pasada para contrastar (no cambia el caso)")
+    ap.add_argument("--workers", type=int, default=4, help="descargas simultáneas en extract")
     a = ap.parse_args()
     if a.cmd in ("extract", "all"):
-        cmd_extract(a.case, a.track)
+        cmd_extract(a.case, a.track, workers=a.workers)
     if a.cmd in ("process", "all"):
         cmd_process(a.case)
     if a.cmd in ("context", "all"):

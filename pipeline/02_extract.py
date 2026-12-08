@@ -15,17 +15,16 @@ Requiere credenciales Earthdata en el archivo .env del proyecto (ver .env.exampl
 """
 import argparse
 import json
-import sys
 
 import earthaccess
 import h5py
 import numpy as np
 import rasterio
-from pyproj import Transformer
-from rasterio.transform import from_bounds
-from rasterio.warp import Resampling, reproject
-
 from config import CASES, WORK, earthdata_login
+from nisearth.core.geo import common_grid as _core_common_grid
+from nisearth.io.parallel import map_parallel
+from pyproj import Transformer
+from rasterio.warp import Resampling, reproject
 
 RES_DEG = 0.0002  # ~20 m: resolución de la rejilla común
 FREQ_CANDIDATES = ["frequencyA", "frequencyB"]
@@ -65,10 +64,7 @@ def inspect(h5: h5py.File):
 
 
 def common_grid(bbox):
-    lon0, lat0, lon1, lat1 = bbox
-    width = int(round((lon1 - lon0) / RES_DEG))
-    height = int(round((lat1 - lat0) / RES_DEG))
-    return from_bounds(lon0, lat0, lon1, lat1, width, height), width, height
+    return _core_common_grid(bbox, res_deg=RES_DEG)
 
 
 def extract(fobj, bbox) -> np.ndarray | None:
@@ -140,6 +136,7 @@ def main():
     ap.add_argument("--pair", action="store_true", help="solo el par antes/después")
     ap.add_argument("--track", type=int, help="solo esta pasada")
     ap.add_argument("--inspect", action="store_true")
+    ap.add_argument("--workers", type=int, default=4, help="descargas simultáneas")
     args = ap.parse_args()
 
     case = CASES[args.case]
@@ -160,11 +157,12 @@ def main():
     for g in granules:
         groups.setdefault(f"{g['start'][:10].replace('-', '')}_p{g['path']}", []).append(g)
 
-    for tag, parts in groups.items():
+    def _extract_group(item):
+        tag, parts = item
         out = outdir / f"{tag}.tif"
         if out.exists():
             print(f"[skip] {tag}")
-            continue
+            return
         mosaic = None
         for g in parts:
             print(f"[read] {tag} frame {g['frame']}  ({g['size_mb']} MB en origen)", flush=True)
@@ -172,17 +170,25 @@ def main():
             if args.inspect:
                 with h5py.File(f, "r") as h5:
                     inspect(h5)
-                sys.exit(0)
+                return
             data = extract(f, case["bbox"])
             if data is None:
                 continue
             mosaic = data if mosaic is None else np.where(np.isfinite(mosaic), mosaic, data)
+        if args.inspect:
+            return
         if mosaic is None or np.isnan(mosaic[0]).mean() > 0.95:
             print("   sin cobertura útil, omitido")
-            continue
+            return
         save_tif(out, mosaic, case["bbox"])
         valid = 100 * (1 - np.isnan(mosaic[0]).mean())
         print(f"   ok -> {out.name}  cobertura {valid:.0f}%  HH mediana {np.nanmedian(mosaic[0]):.1f} dB")
+
+    if args.inspect:
+        for item in list(groups.items())[:1]:
+            _extract_group(item)
+        return
+    map_parallel(_extract_group, list(groups.items()), max_workers=args.workers)
 
 
 if __name__ == "__main__":

@@ -2,8 +2,14 @@
 data/raw/
 data/work/
 __pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+pipeline/src/*.egg-info/
 node_modules/
 web/dist/
+.cloudflare/
+.wrangler/
 .DS_Store
 .env
-.playwright-mcp/

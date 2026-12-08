@@ -4,10 +4,31 @@
   "title": "DANA Adam — La Safor (Valencia)",
   "kind": "flood",
   "center": [
-   -0.13999999999999999,
+   -0.14,
    38.95
   ],
-  "event": "2026-10-19"
+  "event": "2026-10-19",
+  "region": "es",
+  "country_code": "ESP",
+  "country": {
+   "es": "España",
+   "en": "Spain"
+  },
+  "admin_area": "Valencia",
+  "keywords": [
+   "dana",
+   "inundacion",
+   "flood",
+   "oliva",
+   "safor",
+   "valencia",
+   "emsr935"
+  ],
+  "technique": "backscatter",
+  "sensors": [
+   "NISAR",
+   "Sentinel-1"
+  ]
  },
  {
   "id": "niebla",
@@ -15,9 +36,62 @@
   "kind": "fire",
   "center": [
    -6.5,
-   37.519999999999996
+   37.52
   ],
-  "event": "2026-08-06"
+  "event": "2026-08-06",
+  "region": "es",
+  "country_code": "ESP",
+  "country": {
+   "es": "España",
+   "en": "Spain"
+  },
+  "admin_area": "Huelva",
+  "keywords": [
+   "incendio",
+   "fire",
+   "wildfire",
+   "niebla",
+   "huelva",
+   "andalucia",
+   "effis"
+  ],
+  "technique": "backscatter",
+  "sensors": [
+   "NISAR",
+   "Sentinel-1"
+  ]
+ },
+ {
+  "id": "rasuwa",
+  "title": "Colapso del Langtang Lirung y riada de Rasuwa (Nepal)",
+  "kind": "landslide",
+  "center": [
+   85.415,
+   28.255
+  ],
+  "event": "2026-08-26",
+  "region": "world",
+  "country_code": "NPL",
+  "country": {
+   "es": "Nepal",
+   "en": "Nepal"
+  },
+  "admin_area": "Bagmati · Rasuwa",
+  "keywords": [
+   "deslizamiento",
+   "landslide",
+   "glof",
+   "riada",
+   "rasuwa",
+   "langtang",
+   "nepal",
+   "himalaya"
+  ],
+  "technique": "backscatter",
+  "sensors": [
+   "NISAR",
+   "Sentinel-1"
+  ]
  },
  {
   "id": "granada",
@@ -25,19 +99,122 @@
   "kind": "earthquake",
   "center": [
    -3.63,
-   37.129999999999995
+   37.13
   ],
-  "event": "2026-08-14"
+  "event": "2026-08-14",
+  "region": "es",
+  "country_code": "ESP",
+  "country": {
+   "es": "España",
+   "en": "Spain"
+  },
+  "admin_area": "Granada",
+  "keywords": [
+   "terremoto",
+   "sismo",
+   "earthquake",
+   "granada",
+   "santa fe",
+   "alhendin",
+   "insar"
+  ],
+  "technique": "insar",
+  "sensors": [
+   "NISAR"
+  ]
+ },
+ {
+  "id": "venezuela",
+  "title": "Doblete sísmico de Venezuela (Yaracuy · La Guaira)",
+  "kind": "earthquake",
+  "center": [
+   -67.825,
+   10.53
+  ],
+  "event": "2026-06-24",
+  "region": "world",
+  "country_code": "VEN",
+  "country": {
+   "es": "Venezuela",
+   "en": "Venezuela"
+  },
+  "admin_area": "Yaracuy · La Guaira",
+  "keywords": [
+   "terremoto",
+   "sismo",
+   "earthquake",
+   "venezuela",
+   "yaracuy",
+   "la guaira",
+   "caracas",
+   "insar"
+  ],
+  "technique": "insar",
+  "sensors": [
+   "NISAR"
+  ]
  },
  {
   "id": "lorca",
   "title": "Subsidencia del Alto Guadalentín (Lorca)",
   "kind": "subsidence",
   "center": [
-   -1.6400000000000001,
+   -1.64,
    37.7
   ],
-  "event": "2026-06-25"
+  "event": "2026-06-25",
+  "region": "es",
+  "country_code": "ESP",
+  "country": {
+   "es": "España",
+   "en": "Spain"
+  },
+  "admin_area": "Murcia · Lorca",
+  "keywords": [
+   "subsidencia",
+   "subsidence",
+   "hundimiento",
+   "lorca",
+   "guadalentin",
+   "murcia",
+   "era5",
+   "t100"
+  ],
+  "technique": "insar",
+  "sensors": [
+   "NISAR"
+  ]
+ },
+ {
+  "id": "lapalma",
+  "title": "Colada del Tajogaite (La Palma)",
+  "kind": "volcano",
+  "center": [
+   -17.92,
+   28.62
+  ],
+  "event": "2021-09-19",
+  "region": "es",
+  "country_code": "ESP",
+  "country": {
+   "es": "España",
+   "en": "Spain"
+  },
+  "admin_area": "Canarias · La Palma",
+  "keywords": [
+   "volcan",
+   "volcano",
+   "colada",
+   "lava",
+   "tajogaite",
+   "la palma",
+   "canarias",
+   "insar"
+  ],
+  "technique": "insar",
+  "sensors": [
+   "NISAR"
+  ]
  },
  {
   "id": "alora",
@@ -47,39 +224,30 @@
    -4.67,
    36.85
   ],
-  "event": "2026-02-04"
- },
- {
-  "id": "lapalma",
-  "title": "Colada del Tajogaite (La Palma)",
-  "kind": "volcano",
-  "center": [
-   -17.92,
-   28.619999999999997
+  "event": "2026-02-04",
+  "region": "es",
+  "country_code": "ESP",
+  "country": {
+   "es": "España",
+   "en": "Spain"
+  },
+  "admin_area": "Málaga · Álora",
+  "keywords": [
+   "deslizamiento",
+   "talud",
+   "landslide",
+   "ave",
+   "tren",
+   "rail",
+   "alora",
+   "malaga",
+   "insar"
   ],
-  "event": "2021-09-19"
- },
- {
-  "id": "krasheninnikov",
-  "title": "Volcán Krasheninnikov (Kamchatka)",
-  "kind": "volcano",
-  "center": [
-   160.26999999999998,
-   54.595
-  ],
-  "event": "2025-08-03",
-  "region": "world"
- },
- {
-  "id": "mozambique",
-  "title": "Inundaciones del Limpopo (Mozambique)",
-  "kind": "flood",
-  "center": [
-   33.025,
-   -24.75
-  ],
-  "event": "2026-01-15",
-  "region": "world"
+  "technique": "insar",
+  "sensors": [
+   "NISAR",
+   "Sentinel-1"
+  ]
  },
  {
   "id": "cdmx",
@@ -90,28 +258,85 @@
    19.425
   ],
   "event": "2025-10-25",
-  "region": "world"
+  "region": "world",
+  "country_code": "MEX",
+  "country": {
+   "es": "México",
+   "en": "Mexico"
+  },
+  "admin_area": "Valle de México",
+  "keywords": [
+   "subsidencia",
+   "subsidence",
+   "hundimiento",
+   "cdmx",
+   "mexico",
+   "chalco",
+   "insar"
+  ],
+  "technique": "insar",
+  "sensors": [
+   "NISAR"
+  ]
  },
  {
-  "id": "rasuwa",
-  "title": "Colapso del Langtang Lirung y riada de Rasuwa (Nepal)",
-  "kind": "landslide",
+  "id": "krasheninnikov",
+  "title": "Volcán Krasheninnikov (Kamchatka)",
+  "kind": "volcano",
   "center": [
-   85.41499999999999,
-   28.255
+   160.27,
+   54.595
   ],
-  "event": "2026-08-26",
-  "region": "world"
+  "event": "2025-08-03",
+  "region": "world",
+  "country_code": "RUS",
+  "country": {
+   "es": "Rusia",
+   "en": "Russia"
+  },
+  "admin_area": "Kamchatka",
+  "keywords": [
+   "volcan",
+   "volcano",
+   "lava",
+   "erupcion",
+   "krasheninnikov",
+   "kamchatka",
+   "rusia",
+   "russia"
+  ],
+  "technique": "backscatter",
+  "sensors": [
+   "NISAR"
+  ]
  },
  {
-  "id": "venezuela",
-  "title": "Doblete sísmico de Venezuela (Yaracuy · La Guaira)",
-  "kind": "earthquake",
+  "id": "mozambique",
+  "title": "Inundaciones del Limpopo (Mozambique)",
+  "kind": "flood",
   "center": [
-   -67.825,
-   10.530000000000001
+   33.025,
+   -24.75
   ],
-  "event": "2026-06-24",
-  "region": "world"
+  "event": "2026-01-15",
+  "region": "world",
+  "country_code": "MOZ",
+  "country": {
+   "es": "Mozambique",
+   "en": "Mozambique"
+  },
+  "admin_area": "Gaza · Limpopo",
+  "keywords": [
+   "inundacion",
+   "flood",
+   "limpopo",
+   "chokwe",
+   "mozambique",
+   "africa"
+  ],
+  "technique": "backscatter",
+  "sensors": [
+   "NISAR"
+  ]
  }
 ]

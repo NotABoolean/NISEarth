@@ -2,6 +2,7 @@
 <html lang="es">
   <head>
     <meta charset="UTF-8" />
+    <meta name="color-scheme" content="dark" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>NISEarth · lo que vio el radar</title>
@@ -9,12 +10,35 @@
     <meta property="og:title" content="NISEarth · what the radar saw" />
     <meta property="og:description" content="2026 disasters in Spain and around the world seen by NISAR (NASA-ISRO L-band radar): what radar saw, and what it missed. NASA Space Apps 2026 · Dancing with the SARs." />
     <meta property="og:type" content="website" />
-    <meta property="og:url" content="https://dancing-with-the-sars-spain.vercel.app" />
+    <meta property="og:url" content="https://nisearth.notaboolean.workers.dev" />
+    <style>
+      html, body { margin: 0; height: 100%; background: #05070d; color: #f2efe8; overflow: hidden; }
+      .hidden { display: none !important; }
+      #boot {
+        position: fixed;
+        inset: 0;
+        z-index: 50;
+        pointer-events: none;
+        background: radial-gradient(circle at 55% 50%, #0d1b2e 0%, #070b14 48%, #05070d 100%);
+        opacity: 1;
+        visibility: visible;
+        transition: opacity 0.45s cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 0.45s;
+      }
+      body.app-ready #boot {
+        opacity: 0;
+        visibility: hidden;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #boot { transition: none; }
+      }
+    </style>
+    <link rel="stylesheet" href="/src/style.css" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet" />
   </head>
   <body>
+    <div id="boot" aria-hidden="true"></div>
     <div id="globe" class="view"></div>
     <div id="map" class="view hidden"></div>
 
@@ -30,7 +54,15 @@
 
     <aside id="cases" class="card">
       <button class="sheet-grip" type="button"><span></span></button>
-      <div class="label" data-i18n="incidents"></div>
+      <div class="cases-head">
+        <div class="label" data-i18n="incidents"></div>
+        <span id="case-count" class="case-count mono hidden" aria-live="polite"></span>
+      </div>
+      <div class="case-search">
+        <svg class="i case-search-ic" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>
+        <input id="case-search" type="search" autocomplete="off" spellcheck="false" />
+        <button id="case-search-clear" class="case-search-clear hidden" type="button"><svg class="i" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      </div>
       <ul id="case-list"></ul>
       <section id="watch" class="hidden"></section>
       <button id="story-btn" class="btn ghost"><svg class="i" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M10.5 9v6l4.5-3-4.5-3Z" fill="currentColor"/></svg><span data-i18n="story"></span></button>
